@@ -102,11 +102,9 @@ void tocarConfirmacaoWiFi() {
 
 void setup() {
   Serial.begin(115200);
-  Wire.begin();
-
   visor.iniciar(true);
   iniciarAudioK10();
-  visor.definirHora(0, 0);
+  visor.definirHora(12, 0);
   visor.definirStatusConexao(false, false);
 
   telaPrincipal.configurarZona(0, 10,  32, 220, 30);
