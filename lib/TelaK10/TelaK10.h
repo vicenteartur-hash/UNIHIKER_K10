@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <FS.h>
 #include <LovyanGFX.hpp>
 #include <vector>
 
@@ -23,17 +24,17 @@ enum CorK10 : uint32_t {
   LARANJA          = 0xE67E22,
   VERMELHO         = 0xE74C3C,
   ROXO             = 0x9B59B6,
-  COR_TRANSPARENTE = 0xFF000000 ///< Usa automaticamente a cor de fundo da tela
+  COR_TRANSPARENTE = 0xFF000000 ///< Usa fundo transparente (sobre imagem) ou cor da tela
 };
 
 /**
  * @brief Papel visual de cada linha declarativa no centro da tela.
- * Define a proporção de altura antes do cálculo da maior fonte possível.
  */
 enum TipoLinha {
   LABEL,   ///< Título ou legenda compacta (peso visual menor)
   STATUS,  ///< Faixa de estado intermediária (ideal para avisos e conexões)
-  VALOR    ///< Dado principal em destaque (recebe a maior altura e maior fonte)
+  VALOR,   ///< Dado principal em destaque (recebe grande altura e maior fonte)
+  IMAGEM   ///< Imagem PNG, JPG, BMP ou Bitmap RGB565 ajustada na linha
 };
 
 enum AlinhamentoH { ESQUERDA, CENTRO, DIREITA };
@@ -91,6 +92,14 @@ public:
   }
 };
 
+struct FonteImagem {
+  bool ativa = false;
+  const uint8_t* dados = nullptr;
+  size_t tamanho = 0;
+  fs::FS* fs = nullptr;
+  String caminho = "";
+};
+
 struct ZonaTexto {
   int16_t x = 0, y = 0, w = 240, h = 30;
   uint32_t corTexto = BRANCO;
@@ -104,7 +113,15 @@ struct ZonaTexto {
   bool ehLinhaAuto = false;
   uint8_t numeroLinha = 0;
   TipoLinha tipo = VALOR;
+  uint8_t peso = 26;
   bool fundoProprio = false;
+
+  // Conteúdo de imagem (PNG/JPG/BMP ou Bitmap RGB565)
+  bool ehImagem = false;
+  FonteImagem imagem;
+  bool ehBitmap565 = false;
+  const uint16_t* dados565 = nullptr;
+  int16_t bmpW = 0, bmpH = 0;
 
   String textoAtual = "";
   bool configurada = false;
@@ -127,6 +144,7 @@ class Tela {
 
 private:
   uint32_t _corFundoTela;
+  FonteImagem _fundoImagem;
   std::vector<ZonaTexto> _zonas;
   uint8_t _zonaSelecionada = 0;
   bool _layoutSujo = false;
@@ -143,136 +161,112 @@ public:
   Tela(uint32_t corFundo = PRETO);
 
   // ==========================================================================
-  // API Declarativa (Linhas autoajustáveis com maior fonte possível)
+  // Suporte a Imagens (Fundo e Principal / Declarativa)
   // ==========================================================================
 
   /**
-   * @brief Declara ou atualiza uma linha autoajustável no centro da tela.
-   * A altura é distribuída automaticamente entre as linhas ativas e a maior
-   * fonte que cabe sem cortar o texto é escolhida de forma automática.
+   * @brief Define uma imagem (PNG, JPG ou BMP) em memória Flash (PROGMEM) como plano de fundo.
    *
-   * @param numero   Posição da linha de cima para baixo (1 a 8).
-   * @param tipo     Papel visual: LABEL (compacto), STATUS (destaque) ou VALOR (grande).
-   * @param texto    Texto inicial a ser exibido.
-   * @param corTexto Cor das letras (ex: BRANCO, AZUL_CLARO, VERDE, AMARELO).
-   * @param corFundo Cor de fundo da faixa (opcional; padrão: mesma cor da tela).
-   * @return Referência para a própria Tela (permite encadear chamadas).
-   */
-  Tela& linha(uint8_t numero, TipoLinha tipo, const String& texto,
-              uint32_t corTexto = BRANCO, uint32_t corFundo = COR_TRANSPARENTE);
-
-  /**
-   * @brief Declara ou atualiza uma linha autoajustável usando texto C-string.
-   *
-   * @param numero   Posição da linha de cima para baixo (1 a 8).
-   * @param tipo     Papel visual: LABEL, STATUS ou VALOR.
-   * @param texto    Texto inicial a ser exibido.
-   * @param corTexto Cor das letras (padrão: BRANCO).
-   * @param corFundo Cor de fundo da faixa (opcional).
+   * @param dados   Ponteiro para o array de bytes da imagem (ex: fundo_jpg).
+   * @param tamanho Tamanho total do array em bytes (ex: sizeof(fundo_jpg)).
    * @return Referência para a própria Tela.
    */
+  Tela& imagemFundo(const uint8_t* dados, size_t tamanho);
+
+  /**
+   * @brief Define um arquivo de imagem (PNG, JPG ou BMP) do SD ou LittleFS como plano de fundo.
+   *
+   * @param sistemaArquivos Sistema de arquivos (ex: SD ou LittleFS).
+   * @param caminho         Caminho do arquivo com barra inicial (ex: "/fundo.jpg").
+   * @return Referência para a própria Tela.
+   */
+  Tela& imagemFundo(fs::FS& sistemaArquivos, const char* caminho);
+
+  /**
+   * @brief Remove a imagem de fundo e volta a usar a cor sólida da tela.
+   * @return Referência para a própria Tela.
+   */
+  Tela& removerImagemFundo();
+
+  /**
+   * @brief Exibe uma imagem em memória Flash (PROGMEM) ocupando toda a janela central.
+   *
+   * @param dados   Ponteiro para o array de bytes da imagem (PNG, JPG ou BMP).
+   * @param tamanho Tamanho total do array em bytes (ex: sizeof(logo_png)).
+   * @return Referência para a própria Tela.
+   */
+  Tela& imagemPrincipal(const uint8_t* dados, size_t tamanho);
+
+  /**
+   * @brief Exibe um arquivo de imagem (SD ou LittleFS) ocupando toda a janela central.
+   *
+   * @param sistemaArquivos Sistema de arquivos (ex: SD ou LittleFS).
+   * @param caminho         Caminho do arquivo (ex: "/foto01.jpg").
+   * @return Referência para a própria Tela.
+   */
+  Tela& imagemPrincipal(fs::FS& sistemaArquivos, const char* caminho);
+
+  /**
+   * @brief Adiciona uma imagem (Flash/PROGMEM) como uma linha declarativa junto com textos.
+   *
+   * @param numero     Posição da linha de cima para baixo (1 a 8).
+   * @param dados      Ponteiro para o array de bytes da imagem (PNG, JPG ou BMP).
+   * @param tamanho    Tamanho total do array em bytes.
+   * @param pesoAltura Proporção de altura da imagem em relação aos textos (padrão: 38).
+   * @return Referência para a própria Tela.
+   */
+  Tela& imagem(uint8_t numero, const uint8_t* dados, size_t tamanho, uint8_t pesoAltura = 38);
+
+  /**
+   * @brief Adiciona um arquivo de imagem (SD ou LittleFS) como uma linha declarativa.
+   *
+   * @param numero          Posição da linha de cima para baixo (1 a 8).
+   * @param sistemaArquivos Sistema de arquivos (ex: SD ou LittleFS).
+   * @param caminho         Caminho do arquivo (ex: "/icone.png").
+   * @param pesoAltura      Proporção de altura da imagem (padrão: 38).
+   * @return Referência para a própria Tela.
+   */
+  Tela& imagem(uint8_t numero, fs::FS& sistemaArquivos, const char* caminho, uint8_t pesoAltura = 38);
+
+  /**
+   * @brief Adiciona um bitmap RGB565 puro (PROGMEM) como linha declarativa.
+   *
+   * @param numero      Posição da linha de cima para baixo (1 a 8).
+   * @param dadosRGB565 Ponteiro para o array uint16_t em RGB565.
+   * @param largura     Largura da imagem em pixels.
+   * @param altura      Altura da imagem em pixels.
+   * @param pesoAltura  Proporção de altura da imagem (padrão: 38).
+   * @return Referência para a própria Tela.
+   */
+  Tela& bitmap(uint8_t numero, const uint16_t* dadosRGB565, int16_t largura, int16_t altura, uint8_t pesoAltura = 38);
+
+  // ==========================================================================
+  // API Declarativa de Textos (Linhas autoajustáveis)
+  // ==========================================================================
+
+  Tela& linha(uint8_t numero, TipoLinha tipo, const String& texto,
+              uint32_t corTexto = BRANCO, uint32_t corFundo = COR_TRANSPARENTE);
   Tela& linha(uint8_t numero, TipoLinha tipo, const char* texto,
               uint32_t corTexto = BRANCO, uint32_t corFundo = COR_TRANSPARENTE);
 
-  /**
-   * @brief Atualiza apenas o texto de uma linha já declarada, mantendo tipo e cores.
-   *
-   * @param numero Número da linha (1 a 8) criada anteriormente com linha().
-   * @param texto  Novo texto (a fonte é recalculada automaticamente se necessário).
-   * @return Referência para a própria Tela.
-   */
   Tela& escrever(uint8_t numero, const String& texto);
-
-  /**
-   * @brief Atualiza apenas o texto de uma linha já declarada (C-string).
-   *
-   * @param numero Número da linha (1 a 8).
-   * @param texto  Novo texto a ser exibido.
-   * @return Referência para a própria Tela.
-   */
   Tela& escrever(uint8_t numero, const char* texto);
-
-  /**
-   * @brief Exibe um número inteiro em uma linha já declarada.
-   *
-   * @param numero Número da linha (1 a 8).
-   * @param valor  Valor inteiro a ser exibido.
-   * @return Referência para a própria Tela.
-   */
   Tela& escrever(uint8_t numero, int valor);
-
-  /**
-   * @brief Exibe um número decimal (float) em uma linha já declarada.
-   *
-   * @param numero         Número da linha (1 a 8).
-   * @param valor          Valor decimal (ex: temperatura ou tensão).
-   * @param casasDecimais  Quantidade de casas após a vírgula (padrão: 1).
-   * @return Referência para a própria Tela.
-   */
   Tela& escrever(uint8_t numero, float valor, uint8_t casasDecimais = 1);
 
-  /**
-   * @brief Atualiza o texto e as cores de uma linha já declarada.
-   *
-   * @param numero   Número da linha (1 a 8).
-   * @param texto    Novo texto a ser exibido.
-   * @param corTexto Nova cor das letras.
-   * @param corFundo Nova cor de fundo (opcional; mantém a atual se omitido).
-   * @return Referência para a própria Tela.
-   */
   Tela& atualizar(uint8_t numero, const String& texto,
                   uint32_t corTexto, uint32_t corFundo = COR_TRANSPARENTE);
 
-  /**
-   * @brief Altera o alinhamento horizontal e vertical de uma linha específica.
-   *
-   * @param numero Número da linha (1 a 8).
-   * @param h      Alinhamento horizontal: ESQUERDA, CENTRO ou DIREITA.
-   * @param v      Alinhamento vertical: TOPO, MEIO ou BASE (padrão: MEIO).
-   * @return Referência para a própria Tela.
-   */
   Tela& alinharLinha(uint8_t numero, AlinhamentoH h, AlinhamentoV v = MEIO);
-
-  /**
-   * @brief Força um tamanho de fonte fixo em uma linha (substitui FONTE_AUTO).
-   *
-   * @param numero Número da linha (1 a 8).
-   * @param tam    Tamanho desejado: FONTE_AUTO, FONTE_P, FONTE_M, FONTE_G ou FONTE_GG.
-   * @return Referência para a própria Tela.
-   */
   Tela& fonteLinha(uint8_t numero, TamanhoFonte tam);
-
-  /**
-   * @brief Faz uma linha piscar como alerta visual.
-   *
-   * @param numero      Número da linha (1 a 8).
-   * @param ativo       true para ativar o pisca-pisca; false para fixar.
-   * @param intervaloMs Tempo em milissegundos entre acender e apagar (padrão: 500).
-   * @return Referência para a própria Tela.
-   */
   Tela& piscarLinha(uint8_t numero, bool ativo, uint16_t intervaloMs = 500);
-
-  /**
-   * @brief Remove uma linha e redistribui automaticamente o espaço entre as restantes.
-   *
-   * @param numero Número da linha (1 a 8) a ser removida.
-   * @return Referência para a própria Tela.
-   */
   Tela& removerLinha(uint8_t numero);
-
-  /**
-   * @brief Remove todas as linhas da tela.
-   * @return Referência para a própria Tela.
-   */
   Tela& limpar();
 
   // ==========================================================================
   // API Avançada (Posicionamento manual por coordenadas em pixels)
   // ==========================================================================
 
-  /**
-   * @brief Configura manualmente uma zona retangular por coordenadas em pixels.
-   */
   Tela& configurarZona(uint8_t id, int16_t x, int16_t y, int16_t w, int16_t h);
   Tela& em(uint8_t id);
   Tela& cor(uint32_t corTexto, uint32_t corFundo);
@@ -300,7 +294,6 @@ private:
   std::vector<Tela*> _paginas;
   int _paginaAtual = -1;
 
-  // Estado da barra superior fixa (24 px de altura: y = 0..23)
   static constexpr int16_t ALTURA_BARRA_TOP = 24;
   bool _barraAtiva = true;
   uint8_t _hora = 12, _minuto = 0;
@@ -309,7 +302,6 @@ private:
   bool _btConectado = false;
   bool _barraSuja = true;
 
-  // Estado do rodapé fixo (26 px de altura: y = 294..319)
   static constexpr int16_t ALTURA_RODAPE = 26;
   bool _rodapeAtivo = false;
   String _rodapeTexto = "";
@@ -317,10 +309,8 @@ private:
   uint32_t _rodapeCorFundo = CINZA_ESC;
   bool _rodapeSujo = true;
 
-  // Modo câmera (oculta linhas centrais e libera janela útil entre topo e rodapé)
   bool _modoCamera = false;
 
-  // Estado e debounce dos botões A e B (via XL9535)
   bool _estadoAntA = false, _estadoAntB = false;
   bool _cliqueA = false, _cliqueB = false;
   uint32_t _ultimoDebounce = 0;
@@ -329,195 +319,53 @@ private:
   void lerBotoesI2C();
   void desenharBarraStatus();
   void desenharRodape();
-  void renderizarZona(ZonaTexto& z);
+  void limparAreaCentral(Tela* t);
+  bool obterDimensoesImagem(const FonteImagem& img, uint8_t& formatoOut, int32_t& wOut, int32_t& hOut);
+  bool desenharImagem(const FonteImagem& img, int16_t x, int16_t y, int16_t w, int16_t h, bool preencherTudo);
+  void renderizarZona(Tela* t, ZonaTexto& z);
   const lgfx::IFont* obterFonteLGFX(TamanhoFonte tam);
   const lgfx::IFont* escolherMelhorFonte(const std::vector<String>& linhas, int16_t larguraUtil, int16_t alturaUtil, float& escalaOut);
 
 public:
   VisorK10();
 
-  /**
-   * @brief Inicializa o barramento I2C (pinos 47/48), o expansor XL9535 e o LCD.
-   * @param mostrarBarraStatus true exibe a barra fixa de relógio e Wi-Fi no topo (padrão: true).
-   */
   void iniciar(bool mostrarBarraStatus = true);
-
-  /**
-   * @brief Liga ou desliga a luz de fundo (backlight) da tela sem afetar outros periféricos.
-   * @param ligado true acende a tela; false apaga.
-   */
   void brilhoTela(bool ligado);
 
-  // ==========================================================================
-  // Barra de Status Superior (Fixa)
-  // ==========================================================================
-
-  /**
-   * @brief Exibe ou oculta a barra superior fixa e reajusta a área útil central.
-   * @param visivel true para mostrar; false para ocultar.
-   */
   void mostrarBarraStatus(bool visivel);
-
-  /**
-   * @brief Ajusta o relógio exibido no canto superior esquerdo da barra de status.
-   * @param hora   Hora no formato 24h (0 a 23).
-   * @param minuto Minuto (0 a 59).
-   */
   void definirHora(uint8_t hora, uint8_t minuto);
-
-  /**
-   * @brief Atualiza os indicadores de Wi-Fi e Bluetooth na barra superior.
-   * @param wifi      true pinta o ícone WiFi de verde; false deixa cinza.
-   * @param bluetooth true pinta o ícone BT de ciano; false deixa cinza.
-   */
   void definirStatusConexao(bool wifi, bool bluetooth = false);
 
-  // ==========================================================================
-  // Rodapé / Barra de Ações (Fixo na base da tela)
-  // ==========================================================================
-
-  /**
-   * @brief Define e exibe a barra de rodapé fixa na parte inferior da tela.
-   * Permanece visível mesmo ao trocar de tela ou ativar o modo câmera.
-   *
-   * @param texto    Texto exibido na base (ex: "[A] Confirmar  [B] Câmera").
-   * @param corTexto Cor das letras (padrão: CIANO).
-   * @param corFundo Cor de fundo da barra inferior (padrão: CINZA_ESC).
-   */
   void rodape(const String& texto, uint32_t corTexto = CIANO, uint32_t corFundo = CINZA_ESC);
-
-  /**
-   * @brief Define e exibe a barra de rodapé fixa (C-string).
-   *
-   * @param texto    Texto exibido na base.
-   * @param corTexto Cor das letras (padrão: CIANO).
-   * @param corFundo Cor de fundo da barra inferior (padrão: CINZA_ESC).
-   */
   void rodape(const char* texto, uint32_t corTexto = CIANO, uint32_t corFundo = CINZA_ESC);
-
-  /**
-   * @brief Oculta a barra de rodapé e expande a área central até o fim da tela.
-   */
   void ocultarRodape();
 
-  // ==========================================================================
-  // Gerenciamento de Telas (Janela Central)
-  // ==========================================================================
-
-  /**
-   * @brief Registra uma Tela no visor. Se for a primeira, exibe imediatamente.
-   * @param tela Objeto Tela configurado com linhas ou zonas.
-   * @return Índice numérico atribuído a essa tela.
-   */
   int adicionarTela(Tela& tela);
-
-  /**
-   * @brief Exibe uma Tela pelo seu índice numérico, preservando topo e rodapé.
-   * @param indice Índice retornado por adicionarTela().
-   */
   void mostrarTela(uint8_t indice);
-
-  /**
-   * @brief Exibe diretamente o objeto Tela informado (registra automaticamente se necessário).
-   * @param tela Referência para o objeto Tela a ser exibido.
-   */
   void mostrarTela(Tela& tela);
-
-  /**
-   * @brief Alterna entre duas telas (se estiver na A vai para B; caso contrário vai para A).
-   * @param telaA Primeira tela.
-   * @param telaB Segunda tela.
-   */
   void alternarTela(Tela& telaA, Tela& telaB);
-
-  /**
-   * @brief Avança para a próxima tela cadastrada.
-   */
   void proximaTela();
-
-  /**
-   * @brief Volta para a tela anterior cadastrada.
-   */
   void telaAnterior();
-
-  /**
-   * @brief Retorna o índice da tela atualmente ativa (-1 se nenhuma).
-   */
   int indiceTelaAtual() const { return _paginaAtual; }
 
-  // ==========================================================================
-  // Modo Câmera e Geometria da Área Útil Central
-  // ==========================================================================
-
-  /**
-   * @brief Ativa ou desativa o modo câmera na janela central.
-   * Quando ativo, oculta o texto da tela e limpa apenas o centro, mantendo
-   * intactos a barra superior e o rodapé. Ao desativar, restaura o texto.
-   *
-   * @param ativa true para liberar o centro para a câmera; false para voltar ao texto.
-   */
   void modoCamera(bool ativa);
-
-  /**
-   * @brief Indica se o visor está atualmente no modo câmera.
-   */
   bool emModoCamera() const { return _modoCamera; }
 
-  /**
-   * @brief Coordenada X inicial da janela útil central (0).
-   */
   int16_t areaUtilX() const { return 0; }
-
-  /**
-   * @brief Coordenada Y inicial da janela útil central (logo abaixo da barra superior).
-   */
   int16_t areaUtilY() const { return _barraAtiva ? ALTURA_BARRA_TOP : 0; }
-
-  /**
-   * @brief Largura em pixels da janela útil central (240).
-   */
   int16_t areaUtilLargura() const { return 240; }
-
-  /**
-   * @brief Altura em pixels da janela útil central (descontando barra superior e rodapé).
-   */
   int16_t areaUtilAltura() const {
     int16_t yIni = areaUtilY();
     int16_t yFim = _rodapeAtivo ? (320 - ALTURA_RODAPE) : 320;
     return yFim - yIni;
   }
 
-  /**
-   * @brief Acesso direto ao driver LovyanGFX (usado internamente por bibliotecas como CameraK10).
-   */
   LGFX_K10& tft() { return _tft; }
 
-  // ==========================================================================
-  // Leitura dos Botões Físicos A e B
-  // ==========================================================================
-
-  /**
-   * @brief Retorna true uma única vez cada vez que o botão físico A é pressionado.
-   */
   bool clicouA();
-
-  /**
-   * @brief Retorna true uma única vez cada vez que o botão físico B é pressionado.
-   */
   bool clicouB();
-
-  /**
-   * @brief Retorna true enquanto o botão físico A estiver mantido pressionado.
-   */
   bool pressionadoA() const { return _estadoAntA; }
-
-  /**
-   * @brief Retorna true enquanto o botão físico B estiver mantido pressionado.
-   */
   bool pressionadoB() const { return _estadoAntB; }
 
-  /**
-   * @brief Atualiza botões, relógio interno, barras fixas e zonas alteradas (chamar no loop).
-   */
   void atualizar();
 };
